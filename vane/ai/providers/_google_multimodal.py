@@ -30,7 +30,7 @@ from vane.ai.protocols import (
     MultimodalEmbedderDescriptor,
     VideoEmbedderDescriptor,
 )
-from vane.ai.providers.google import GoogleTextEmbedder, GoogleTextEmbedderDescriptor, _canonical_model_id
+from vane.ai.providers.google import GoogleTextEmbedder, GoogleTextEmbedderDescriptor, _model_family_id
 
 VIDEO_SPEC = VideoInputSpec(max_frames=6, max_input_bytes=16 * 1024**2)
 AUDIO_SPEC = AudioInputSpec(sample_rate=16000, max_samples=16000 * 180)
@@ -46,7 +46,7 @@ if TYPE_CHECKING:
 class GoogleMediaEmbedderDescriptor(GoogleTextEmbedderDescriptor):
     def __post_init__(self) -> None:
         super().__post_init__()
-        if _canonical_model_id(self.model_name) != "gemini-embedding-2":
+        if _model_family_id(self.model_name) != "gemini-embedding-2":
             raise ValueError("Google media embeddings require gemini-embedding-2")
         if set(self.options) - {"max_concurrency_per_actor"}:
             raise ValueError("Google media embeddings accept only request concurrency options")

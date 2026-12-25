@@ -18,6 +18,7 @@ Requires::
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
@@ -190,14 +191,38 @@ _EMBED_REQUEST_OPTIONS = frozenset(
 )
 _PROMPT_REQUEST_OPTIONS = frozenset({"temperature", "top_p", "top_k", "max_output_tokens", "stop_sequences"})
 
-# Request options rejected per model before dispatch. Gemini 3.6 Flash and
-# 3.5 Flash-Lite deprecate the classic sampling parameters: the API ignores
-# them today and returns HTTP 400 in future model generations
-# (https://ai.google.dev/gemini-api/docs/latest-model).
+# Request options rejected per model before dispatch. Gemini 3.5 Flash,
+# 3.5 Flash-Lite, 3.6 Flash, 3.7 Flash, 3.8 Flash, and all Gemini 4 models
+# deprecate the classic sampling parameters: the API ignores them today and
+# returns HTTP 400 in future model generations
+# (https://ai.google.dev/gemini-api/docs/whats-new-gemini-3.6#api-changes-and-parameter-updates).
+_SAMPLING_PARAM_OPTIONS = frozenset({"temperature", "top_p", "top_k"})
 _MODEL_UNSUPPORTED_OPTIONS: dict[str, frozenset[str]] = {
-    "gemini-3.6-flash": frozenset({"temperature", "top_p", "top_k"}),
-    "gemini-3.5-flash-lite": frozenset({"temperature", "top_p", "top_k"}),
+    "gemini-3.5-flash": _SAMPLING_PARAM_OPTIONS,
+    "gemini-3.5-flash-lite": _SAMPLING_PARAM_OPTIONS,
+    "gemini-3.6-flash": _SAMPLING_PARAM_OPTIONS,
+    # Unversioned names cannot be ordered by release number. Gemini Helium
+    # succeeds Gemini 4 Hydrogen, and the moving aliases resolve to the newest
+    # model in their family, so these are at or after the deprecation floor.
+    "gemini-helium": _SAMPLING_PARAM_OPTIONS,
+    "gemini-flash-latest": _SAMPLING_PARAM_OPTIONS,
+    "gemini-flash-lite-latest": _SAMPLING_PARAM_OPTIONS,
 }
+
+# The documented sampling-parameter deprecation applies to the models above and
+# to every later Gemini release, so a new release number must not fall back to
+# default-allow until its exact ID is added to _MODEL_UNSUPPORTED_OPTIONS.
+_SAMPLING_DEPRECATION_RELEASE = (3, 5)
+_GEMINI_RELEASE_PATTERN = re.compile(r"^gemini-(?P<major>\d+)(?:\.(?P<minor>\d+))?(?:-|$)")
+
+# Known base model IDs, most specific first, so identifiers derived from a base
+# (version suffixes, previews, aliases) inherit that base's metadata.
+_KNOWN_MODEL_FAMILIES = tuple(
+    sorted(
+        set(_EMBEDDING_DIMS) | set(_EMBEDDING_DIM_RANGE) | set(_MODEL_UNSUPPORTED_OPTIONS),
+        key=lambda base: (-len(base), base),
+    )
+)
 
 
 def _canonical_model_id(model_name: str) -> str:
@@ -218,15 +243,53 @@ def _canonical_model_id(model_name: str) -> str:
     return model_name
 
 
+def _model_family_id(model_name: str) -> str:
+    """Resolve derived model identifiers to the known base they extend.
+
+    Google publishes versioned identifiers derived from a base model ID, such
+    as ``gemini-embedding-2-001`` or ``gemini-3.6-flash-preview-05-20``. A
+    derived identifier inherits the metadata of the longest known base ID it
+    extends at a dash boundary. Unknown IDs are returned canonicalized only.
+    """
+    canonical = _canonical_model_id(model_name)
+    for base in _KNOWN_MODEL_FAMILIES:
+        if canonical == base or canonical.startswith(f"{base}-"):
+            return base
+    return canonical
+
+
+def _gemini_release(model_name: str) -> tuple[int, int] | None:
+    """Parse the numeric Gemini release from a canonical model ID, if any."""
+    match = _GEMINI_RELEASE_PATTERN.match(_canonical_model_id(model_name))
+    if match is None:
+        return None
+    return int(match.group("major")), int(match.group("minor") or 0)
+
+
+def _unsupported_prompt_options(model_name: str) -> frozenset[str]:
+    """Return request options documented as unsupported for ``model_name``."""
+    unsupported = _MODEL_UNSUPPORTED_OPTIONS.get(_model_family_id(model_name))
+    if unsupported is not None:
+        return unsupported
+    release = _gemini_release(model_name)
+    if release is not None and release >= _SAMPLING_DEPRECATION_RELEASE:
+        return _SAMPLING_PARAM_OPTIONS
+    return frozenset()
+
+
 def _validate_google_prompt_model_options(model_name: str, options: Mapping[str, Any]) -> None:
     """Reject request options the selected model is documented not to support.
 
     Raises:
         ValueError: If ``options`` contains keys listed for ``model_name``
-            in :data:`_MODEL_UNSUPPORTED_OPTIONS`.
+            in :data:`_MODEL_UNSUPPORTED_OPTIONS`, or if the documented
+            sampling-parameter deprecation covers the model's release.
     """
-    unsupported = _MODEL_UNSUPPORTED_OPTIONS.get(_canonical_model_id(model_name), frozenset())
-    offending = sorted(unsupported.intersection(options))
+    unsupported = _unsupported_prompt_options(model_name)
+    # ``None`` explicitly selects the model default and is dropped before
+    # dispatch, so it never triggers the unsupported-option error.
+    requested = {key for key, value in options.items() if value is not None}
+    offending = sorted(unsupported.intersection(requested))
     if offending:
         raise ValueError(
             f"Google model {model_name!r} does not support options {offending}: "
@@ -243,9 +306,9 @@ def _validate_embedding_dimensions(model_name: str, dimensions: int | None) -> N
             metadata in :data:`_EMBEDDING_DIMS`, is not a positive integer,
             or falls outside the documented range for a known model.
     """
-    canonical = _canonical_model_id(model_name)
+    family = _model_family_id(model_name)
     if dimensions is None:
-        if canonical not in _EMBEDDING_DIMS:
+        if family not in _EMBEDDING_DIMS:
             raise ValueError(
                 f"Cannot derive embedding dimensions for Google model {model_name!r}. "
                 "Pass dimensions=... or configure GoogleProvider(embedding_dimensions=...)."
@@ -255,7 +318,7 @@ def _validate_embedding_dimensions(model_name: str, dimensions: int | None) -> N
         raise ValueError(f"Embedding dimensions must be a positive integer, got {dimensions!r}.")
     if dimensions < 1:
         raise ValueError(f"Embedding dimensions must be a positive integer, got {dimensions!r}.")
-    bounds = _EMBEDDING_DIM_RANGE.get(canonical)
+    bounds = _EMBEDDING_DIM_RANGE.get(family)
     if bounds is not None and not bounds[0] <= dimensions <= bounds[1]:
         raise ValueError(
             f"Google model {model_name!r} supports output dimensionality "
@@ -346,7 +409,7 @@ class GoogleProvider(Provider):
                 "Pass model=... or configure GoogleProvider(embedding_model=...)."
             )
         request_dimensions = dimensions
-        if dimensions is None and _canonical_model_id(model_name) not in _EMBEDDING_DIMS:
+        if dimensions is None and _model_family_id(model_name) not in _EMBEDDING_DIMS:
             dimensions = self._embedding_dimensions
         return GoogleTextEmbedderDescriptor(
             model_name=model_name,
@@ -477,10 +540,10 @@ class GoogleTextEmbedderDescriptor(TextEmbedderDescriptor):
         if unknown:
             raise TypeError(f"Unsupported Google Embed option(s): {', '.join(unknown)}")
         validated_options = validate_closed_embed_options("google", self.options, relation=False)
-        if _canonical_model_id(self.model_name) in _MODEL_UNSUPPORTED_OPTIONS:
+        if _unsupported_prompt_options(self.model_name):
             raise ValueError(f"Google model {self.model_name!r} supports Prompt, not Embed")
         _validate_embedding_dimensions(self.model_name, self.dimensions)
-        if _canonical_model_id(self.model_name) == "gemini-embedding-2":
+        if _model_family_id(self.model_name) == "gemini-embedding-2":
             unsupported = sorted(
                 option for option in ("task_type", "title") if validated_options.get(option) is not None
             )
@@ -506,7 +569,7 @@ class GoogleTextEmbedderDescriptor(TextEmbedderDescriptor):
     def get_dimensions(self) -> int:
         if self.dimensions is not None:
             return self.dimensions
-        return _EMBEDDING_DIMS[_canonical_model_id(self.model_name)]
+        return _EMBEDDING_DIMS[_model_family_id(self.model_name)]
 
     def get_udf_options(self) -> UDFOptions:
         return UDFOptions(num_gpus=0)
@@ -674,7 +737,7 @@ class GooglePrompterDescriptor(PrompterDescriptor):
         if not isinstance(self.model_name, str) or not self.model_name.strip():
             raise ValueError("Google prompt model must be a non-empty string")
         validated_options = _validate_google_prompt_options(self.options)
-        if _canonical_model_id(self.model_name) in _EMBEDDING_DIMS:
+        if _model_family_id(self.model_name) in _EMBEDDING_DIMS:
             raise ValueError(f"Google model {self.model_name!r} supports Embed, not Prompt")
         _validate_google_prompt_model_options(self.model_name, validated_options)
         self.options = wrap_sensitive_options(validated_options)
