@@ -116,6 +116,14 @@ def test_media_descriptors_are_lazy_serializable_and_cpu_only(kind, monkeypatch)
         getattr(GoogleProvider(), f"get_{kind}_embedder")(options={"request_batch_size": 2})
 
 
+@pytest.mark.parametrize("kind", ["video", "audio", "image"])
+@pytest.mark.parametrize("model", ["gemini-embedding-2-001", "gemini-embedding-2-preview"])
+def test_media_descriptors_accept_versioned_embedding_2_identifiers(kind, model):
+    descriptor = getattr(GoogleProvider(), f"get_{kind}_embedder")(model=model, dimensions=128)
+    assert descriptor.get_model() == model
+    assert descriptor.get_dimensions() == 128
+
+
 @pytest.mark.parametrize("kind", ["image", "video", "audio"])
 def test_public_media_binding_accepts_google_concurrency_without_text_options(kind):
     from vane.ai.functions import _prepare_embed_call

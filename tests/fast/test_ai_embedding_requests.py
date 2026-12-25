@@ -925,6 +925,127 @@ def test_google_query_mapping_respects_model_capability():
         GoogleProvider().get_text_embedder(model="gemini-embedding-2", options={"input_type": "query"})
 
 
+@pytest.mark.parametrize("prefix", _GOOGLE_MODEL_PREFIXES)
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gemini-embedding-001",
+        "gemini-embedding-001-002",
+        "gemini-embedding-2",
+        "gemini-embedding-2-001",
+        "gemini-embedding-2-preview",
+    ],
+)
+def test_google_versioned_embedding_resources_inherit_metadata(prefix, model):
+    from vane.ai.providers.google import GoogleProvider, GoogleTextEmbedderDescriptor
+
+    name = prefix + model
+    # Derived spellings keep the trusted metadata of the base model.
+    descriptor = GoogleProvider(embedding_dimensions=1).get_text_embedder(model=name)
+    assert descriptor.get_dimensions() == 3072
+    assert descriptor.request_dimensions is None
+    assert descriptor.get_model() == name
+    assert GoogleTextEmbedderDescriptor(model_name=name).get_dimensions() == 3072
+    with pytest.raises(ValueError, match="output dimensionality"):
+        GoogleProvider().get_text_embedder(model=name, dimensions=64)
+
+
+@pytest.mark.parametrize("prefix", _GOOGLE_MODEL_PREFIXES)
+@pytest.mark.parametrize("model", ["gemini-embedding-2", "gemini-embedding-2-001", "gemini-embedding-2-preview"])
+def test_google_versioned_embedding_2_resources_keep_capability_restrictions(prefix, model):
+    from vane.ai.providers.google import GoogleProvider
+
+    name = prefix + model
+    provider = GoogleProvider()
+    with pytest.raises(ValueError, match="supports Embed, not Prompt"):
+        provider.get_prompter(model=name)
+    with pytest.raises(ValueError, match="does not support embedding option"):
+        provider.get_text_embedder(model=name, options={"task_type": "RETRIEVAL_QUERY"})
+
+
+def test_google_reported_reproduction_is_rejected_for_derived_ids():
+    from vane.ai.providers.google import _validate_embedding_dimensions, _validate_google_prompt_model_options
+
+    with pytest.raises(ValueError):
+        _validate_google_prompt_model_options("gemini-3.6-flash", {"temperature": 0.2})
+    with pytest.raises(ValueError):
+        _validate_google_prompt_model_options("gemini-3.6-flash-001", {"temperature": 0.2})
+    with pytest.raises(ValueError):
+        _validate_embedding_dimensions("gemini-embedding-2", 64)
+    with pytest.raises(ValueError):
+        _validate_embedding_dimensions("gemini-embedding-2-001", 64)
+
+
+@pytest.mark.parametrize("prefix", _GOOGLE_MODEL_PREFIXES)
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gemini-3.5-flash",
+        "gemini-3.5-flash-001",
+        "gemini-3.5-flash-lite",
+        "gemini-3.5-flash-lite-001",
+        "gemini-3.6-flash",
+        "gemini-3.6-flash-001",
+        "gemini-3.6-flash-preview-09-2026",
+        "gemini-3.7-flash",
+        "gemini-3.8-flash-001",
+        "gemini-4-carbon",
+        "gemini-4-neon",
+        "gemini-4-hydrogen",
+        "gemini-4.1-pro",
+        "gemini-helium",
+        "gemini-helium-001",
+        "gemini-flash-latest",
+        "gemini-flash-lite-latest",
+    ],
+)
+def test_google_sampling_deprecation_covers_derived_and_future_models(prefix, model):
+    from vane.ai.providers.google import GoogleProvider
+
+    name = prefix + model
+    provider = GoogleProvider()
+    with pytest.raises(ValueError, match="does not support options"):
+        provider.get_prompter(model=name, options={"temperature": 0.2})
+    with pytest.raises(ValueError, match="supports Prompt, not Embed"):
+        provider.get_text_embedder(model=name, dimensions=128)
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gemini-1.5-pro",
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-2.5-pro",
+        "gemini-3-pro-preview",
+        "gemini-3-flash-preview",
+        "gemini-3.1-pro-preview",
+        "gemini-3.1-flash-lite",
+    ],
+)
+def test_google_sampling_options_remain_valid_before_deprecation_floor(model):
+    from vane.ai.providers.google import GoogleProvider
+
+    descriptor = GoogleProvider().get_prompter(model=model, options={"temperature": 0.2, "top_p": 0.9})
+    assert descriptor.get_options() == {"temperature": 0.2, "top_p": 0.9}
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "publishers/other/models/gemini-3.6-flash",
+        "tunedModels/gemini-3.6-flash-001",
+        "custom/gemini-4-carbon",
+        "projects/test/locations/global/models/gemini-3.7-flash",
+    ],
+)
+def test_google_custom_resources_do_not_inherit_sampling_deprecation(name):
+    from vane.ai.providers.google import GoogleProvider
+
+    descriptor = GoogleProvider().get_prompter(model=name, options={"temperature": 0.2})
+    assert descriptor.get_options() == {"temperature": 0.2}
+
+
 @pytest.mark.parametrize("policy", [None, "error", "truncate", "chunk_mean"])
 def test_explicit_long_text_and_legacy_normalization(policy):
     async def request(texts):
