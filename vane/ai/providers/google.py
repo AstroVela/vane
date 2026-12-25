@@ -286,7 +286,10 @@ def _validate_google_prompt_model_options(model_name: str, options: Mapping[str,
             sampling-parameter deprecation covers the model's release.
     """
     unsupported = _unsupported_prompt_options(model_name)
-    offending = sorted(unsupported.intersection(options))
+    # ``None`` explicitly selects the model default and is dropped before
+    # dispatch, so it never triggers the unsupported-option error.
+    requested = {key for key, value in options.items() if value is not None}
+    offending = sorted(unsupported.intersection(requested))
     if offending:
         raise ValueError(
             f"Google model {model_name!r} does not support options {offending}: "

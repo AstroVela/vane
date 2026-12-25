@@ -1010,6 +1010,28 @@ def test_google_sampling_deprecation_covers_derived_and_future_models(prefix, mo
         provider.get_text_embedder(model=name, dimensions=128)
 
 
+@pytest.mark.parametrize("prefix", _GOOGLE_MODEL_PREFIXES)
+@pytest.mark.parametrize("model", ["gemini-3.6-flash", "gemini-flash-latest", "gemini-helium-001"])
+def test_google_sampling_deprecation_ignores_none_values(prefix, model):
+    from vane.ai.providers.google import GoogleProvider
+
+    name = prefix + model
+    descriptor = GoogleProvider().get_prompter(
+        model=name,
+        options={"temperature": None, "top_p": None, "top_k": None, "max_output_tokens": None},
+    )
+    assert descriptor.get_options() == {
+        "temperature": None,
+        "top_p": None,
+        "top_k": None,
+        "max_output_tokens": None,
+    }
+    with pytest.raises(ValueError, match="does not support options"):
+        GoogleProvider().get_prompter(model=name, options={"temperature": None, "top_p": 0.9})
+    with pytest.raises(ValueError, match="does not support options"):
+        GoogleProvider().get_prompter(model=name, options={"temperature": 0.2, "top_k": None})
+
+
 @pytest.mark.parametrize(
     "model",
     [
